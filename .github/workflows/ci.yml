@@ -1,23 +1,82 @@
-name: CI - Contextes GitHub Actions
-
+name: CI
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  lint-and-test:
+    name: Lint & Test (Python)
     runs-on: ubuntu-latest
-
-    env:
-      APP_NAME: MonApplication
-
     steps:
-      - name: Afficher les informations du dépôt
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: Installer les dépendances
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt flake8
+      - name: Lint avec flake8
         run: |
-          echo "Repository: ${{ github.repository }}"
-          echo "Branch: ${{ github.ref_name }}"
-          echo "Commit: ${{ github.sha }}"
-      - name: Afficher les informations du runner
+          flake8 app tests --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 app tests --count --exit-zero --max-line-length=120 --statistics
+      - name: Exécuter les tests (échec si absents)
+        run: python -m pytest -v
+
+  docker-build:
+    name: Docker build (no push)
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          tags: fastapi-app:ci
+
+  terraform-validate:
+    name: Terraform fmt & validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.9.0'
+          terraform_wrapper: false
+      - name: Valider sans accès au cluster
         run: |
-          echo "OS: ${{ runner.os }}"
-          echo "Architecture: ${{ runner.arch }}"
+          if [[ ! -d terraform ]]; then
+            echo "Pas encore de configuration Terraform à cette étape du TP."
+            exit 0
+          fi
+          terraform -chdir=terraform fmt -check
+          terraform -chdir=terraform init -backend=false -input=false
+          terraform -chdir=terraform validate
+
+  k8s-validate:
+    name: Kubernetes manifest validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+      - name: Installer kubeconform
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Valider les manifestes
+        run: |
+          if [[ ! -d k8s ]]; then
+            echo "Pas encore de manifestes Kubernetes à cette étape du TP."
+            exit 0
+          fi
+          kubeconform -strict -summary -schema-location default \
+            -schema-location 'schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' k8s/
