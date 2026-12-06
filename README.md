@@ -1,56 +1,93 @@
-# FastAPI Starter
+# TP6 DevOps : déploiement continu de FastAPI sur OpenShift
 
-A minimal, production‑leaning FastAPI template with testing (coverage), linting/formatting, Docker, and CI. Ships with a root endpoint and a health check.
+**Achiban Aya · ENSAM Casablanca · IAGI3**
 
-## Features
-- FastAPI + Uvicorn
-- Pydantic Settings for configuration management
-- Custom logging with TRACE level support
-- Testing with pytest + pytest-cov (HTML/XML coverage, 85% threshold)
-- Ruff for linting and formatting; optional mypy typing
-- Dockerfile and GitHub Actions CI (Python 3.13)
+## État de la remise
 
-## Endpoints
-- `GET /` → `{ "message": "the server is now active" }`
-- `GET /health` → `{ "ok": true }`
+- [CI du TP6 : quatre jobs réussis](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47583546475), notamment `terraform validate`.
+- [CD : publication Docker confirmée](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47583603259) et [image Docker Hub](https://hub.docker.com/r/achibanaya/fastapi-app).
+- **Validation OpenShift en attente.** Aucune URL HTTPS ni rollback sur le Sandbox n’est présenté comme vérifié. Les résultats locaux et ceux de GitHub Actions ne remplacent pas ce déploiement.
+- Les réponses Q1 à Q21 figurent ci-dessous.
 
-## Quick Start
-```bash
-python -m venv .venv && source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install -r requirements-dev.txt
-cp .env.example .env  # Optional: customize your environment variables
-uvicorn app.main:app --reload --port 8000
+
+Ce projet poursuit le fork FastAPI du TP5. Le TP6 vise à déployer une API FastAPI dans un projet OpenShift Developer Sandbox existant, sans créer de namespace et sans service payant.
+
+## Architecture
+
+```text
+push main ──> CI ──> Python (lint + tests) ──> construction Docker sans push
+               ├──> Terraform fmt + validate
+               └──> validation Kubernetes/OpenShift
+
+CI réussie sur un push main ──> CD : image Docker Hub (SHA + latest)
+                                  ──> Terraform (ConfigMap)
+                                  ──> OpenShift (Deployment + Service + Route)
+                                  ──> Rollout + Smoke Tests HTTPS
+Navigateur ──> Route TLS edge ──> Service ClusterIP ──> pods non-root
+Terraform ──> Secret d'état Kubernetes + Lease de verrouillage
 ```
 
-Open [http://localhost:8000](http://localhost:8000) and [http://localhost:8000/health](http://localhost:8000/health)
+## Exécuter localement
 
-## Testing with Coverage
-
-```bash
-pytest
-# Outputs: htmlcov/ (HTML), coverage.xml (XML), threshold enforced via pyproject.toml
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q
+docker build -t fastapi-app:local .
+docker run --rm -p 8000:8000 -e APP_NAME=api-aya fastapi-app:local
 ```
 
-## Linting and Formatting
+| URL | Résultat attendu dans la version finale |
+| --- | --- |
+| `/` | `{"message":"Bonjour de Aya - version 2"}` |
+| `/health` | `{"ok":true}` ; sondes du Deployment |
+| `/docs` | Swagger UI |
+| `/medicine` | `{"ok":false}`, exemple pédagogique du support |
+| `/openapi.json` | Titre `api-aya` sur OpenShift |
 
-```bash
-ruff check .
-ruff format .
-# Optional typing
-mypy app
-```
+## Configuration de production
 
-## Docker
+Dans le fork, créer l'Environment GitHub `production` et ses secrets d'environnement `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `KUBECONFIG_CONTENT`. Définir la variable **de dépôt** `OPENSHIFT_NAMESPACE`. Le namespace doit déjà exister. L'image Docker Hub `fastapi-app` doit être publique. Le kubeconfig est un secret : ne jamais l'afficher, le joindre ou le committer. L'état Terraform reste dans un Secret Kubernetes, et aucun contenu de ce Secret ne doit être capturé.
 
-```bash
-docker build -t fastapi-starter .
-docker run -p 8000:8000 fastapi-starter
-```
+## Déroulement et preuves
 
-## CI
+Les essais sur le cluster demandent des pushes successifs, avec vérification de la conclusion du workflow entre eux. Un push du seul dernier commit ne rejoue pas les expériences. Les liens CI/CD, Docker Hub et HTTPS doivent être relevés après un run réel et validés séparément.
 
-GitHub Actions workflow runs linting and tests with coverage on Python 3.13. See `.github/workflows/ci.yml`.
+## Choix techniques
 
-## License
+- Les trois jobs CD récupèrent le SHA exact validé. Seul un push réussi vers `main` sur ce fork peut utiliser les secrets de production ; un SHA dépassé ne publie rien.
+- `pytest` échoue si aucun test n'est collecté ; le test de la racine protège bien le scénario 8A. Les constructions utilisent Python 3.13, comme l'image.
+- Le kubeconfig est posé avant `terraform init`, le namespace est fourni à Terraform et à kubectl, et la chaîne TLS du cluster reste vérifiée.
+- Le plan enregistré est appliqué en mode non interactif ; le passer à `apply` vaut déjà approbation, inutile d'ajouter `-auto-approve`.
+- Une seule application du Deployment utilise le tag SHA. Le fichier versionné ne contient pas d'identifiant Docker Hub et le rollback ne dépend pas du tag mutable `latest`.
+- Les sondes utilisent `/health` (JSON), pas `/docs` (HTML). La Route cible le port de Service nommé `http`. Le schéma local contrôle les champs Route utilisés ici ; c'est l'API OpenShift qui fait la validation finale.
 
-MIT. See [LICENSE](./LICENSE).
+## Réponses Q1 à Q21
+
+<details>
+<summary>Afficher les réponses</summary>
+
+- **Q1.** Le cluster kind disparaît à la fin du job. Il ne permet pas de retrouver la même application, son historique et une URL publique stable après le push suivant.
+- **Q2.** Le kubeconfig donne accès au cluster et doit rester chiffré dans un secret de production. Une variable GitHub sert aux réglages non sensibles, comme le namespace.
+- **Q3.** Les dépendances changent moins souvent que le code. Les copier d’abord permet de réutiliser la couche Docker qui les installe.
+- **Q4.** Un utilisateur non-root limite les privilèges du processus. OpenShift applique des règles strictes et peut attribuer un UID non-root à l’exécution.
+- **Q5.** k8s-validate arrête le manifeste invalide. Corriger avant d’atteindre le cluster évite un déploiement partiel ou refusé.
+- **Q6.** head_sha fixe exactement le commit testé par la CI. Sinon, un push concurrent pourrait faire déployer une autre révision.
+- **Q7.** Le tag SHA identifie le contenu lié à un commit et permet un retour arrière reproductible. latest est mutable et sert surtout de repère.
+- **Q8.** Une étape identifiée par id écrit dans $GITHUB_OUTPUT. Le job expose cette valeur dans outputs et un job dépendant la lit via needs.
+- **Q9.** validate vérifie la configuration avec le schéma du provider, sans cluster. plan lit l’état et compare les ressources au cluster pour estimer les changements.
+- **Q10.** Le pipeline n’a pas de confirmation interactive. Un plan enregistré avec -out peut être appliqué directement : fournir le fichier vaut déjà approbation.
+- **Q11.** Un nouveau runner ne retrouve pas le state local. Terraform tente alors de créer une ConfigMap déjà présente ; le state relie les ressources déclarées aux objets réels.
+- **Q12.** Le state est dans un Secret Kubernetes, avec verrouillage par Lease. Il peut contenir des valeurs sensibles et ne doit pas entrer dans l’historique Git.
+- **Q13.** readiness détermine si le pod reçoit du trafic ; liveness détecte quand le processus doit redémarrer. C’est readiness qui écarte un pod non prêt.
+- **Q14.** maxUnavailable: 0 conserve le nombre de réplicas disponibles pendant le rollout normal. L’ancien pod reste tant qu’un nouveau n’est pas prêt.
+- **Q15.** Le job de déploiement doit déclarer docker-build-push comme dépendance directe pour lire son output image_tag via needs.
+- **Q16.** Le Service donne une adresse stable interne aux pods. La Route publie le Service depuis l’extérieur, avec un nom d’hôte et éventuellement TLS.
+- **Q17.** Dans l’expérience prévue, la Route sans TLS accepte le HTTP, mais le routeur ne peut pas acheminer une requête HTTPS vers ce Service.
+- **Q18.** workflow_run lance le CD quand la CI se termine, quelle que soit sa conclusion. Le if qui exige conclusion == 'success' ignore ses jobs si elle échoue.
+- **Q19.** Les variables d’environnement sont injectées au démarrage du pod. Un pod déjà démarré ne relit pas la ConfigMap injectée par envFrom.
+- **Q20.** rollout status rend un code non nul au bout du délai. Les nouveaux pods non prêts sont exclus du Service et les anciens continuent à répondre.
+- **Q21.** rollout undo ne change que le cluster. Un git revert suivi d’un push corrige la source de vérité et évite de redéployer le défaut.
+
+</details>
