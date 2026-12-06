@@ -161,3 +161,25 @@ jobs:
           fi
           curl -fsS --max-time 10 http://127.0.0.1:8080/docs -o /dev/null
           curl -fsS --max-time 10 http://127.0.0.1:8080/
+      - name: Tester la Route publique
+        run: |
+          set -eu
+          if [[ ! -f k8s/route.yml ]]; then exit 0; fi
+          host="$(kubectl -n "$NAMESPACE" get route fastapi-route -o jsonpath='{.spec.host}')"
+          tls="$(kubectl -n "$NAMESPACE" get route fastapi-route -o jsonpath='{.spec.tls.termination}')"
+          test -n "$host"
+          if [[ "$tls" != edge ]]; then
+            echo "Application HTTP : http://$host"
+            curl --retry 8 --retry-delay 2 --max-time 10 -fsS "http://$host/docs" -o /dev/null
+            status="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "https://$host/docs" || true)"
+            echo "HTTPS sans TLS, code observé : $status"
+            exit 0
+          fi
+          echo "Application HTTPS : https://$host"
+          curl --retry 8 --retry-delay 2 --max-time 10 -fsS "https://$host/docs" -o /dev/null
+          curl -fsS --max-time 10 "https://$host/"
+          expected_title="$(kubectl -n "$NAMESPACE" get configmap fastapi-config -o jsonpath='{.data.APP_NAME}')"
+          curl -fsS --max-time 10 "https://$host/openapi.json" |
+            jq -e --arg title "$expected_title" '.info.title == $title'
+          redirect="$(curl -fsS --max-time 10 -o /dev/null -w '%{redirect_url}' "http://$host/docs")"
+          [[ "$redirect" == "https://$host/docs" ]]
