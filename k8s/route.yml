@@ -8,3 +8,6 @@ spec:
     name: fastapi-service
   port:
     targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
