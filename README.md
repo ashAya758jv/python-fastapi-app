@@ -2,13 +2,15 @@
 
 **Achiban Aya · ENSAM Casablanca · IAGI3**
 
-## État de la remise
+## Déploiement et preuves
 
-- [CI du TP6 : quatre jobs réussis](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47583546475), notamment `terraform validate`.
-- [CD : publication Docker confirmée](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47583603259) et [image Docker Hub](https://hub.docker.com/r/achibanaya/fastapi-app).
-- **Validation OpenShift en attente.** Aucune URL HTTPS ni rollback sur le Sandbox n’est présenté comme vérifié. Les résultats locaux et ceux de GitHub Actions ne remplacent pas ce déploiement.
-- Les réponses Q1 à Q21 figurent ci-dessous.
+- [Application FastAPI en HTTPS](https://fastapi-route-kanbah519-dev.apps.rm3.7wse.p1.openshiftapps.com) · [Swagger](https://fastapi-route-kanbah519-dev.apps.rm3.7wse.p1.openshiftapps.com/docs) · [OpenAPI](https://fastapi-route-kanbah519-dev.apps.rm3.7wse.p1.openshiftapps.com/openapi.json).
+- [CI : quatre jobs réussis](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47676236061) · [CD : trois jobs réussis](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47676308661) · [Docker Hub](https://hub.docker.com/r/achibanaya/fastapi-app).
+- [Perte du state local](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47671172416/attempts/3) · [backend Kubernetes](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47672401319) · [plan No changes et premier rollout](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47672753872).
+- [CI volontairement rouge](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47673940096) · [CD ignoré](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47673999305) · [modification de ConfigMap](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47674389307).
+- [Échec contrôlé et retour arrière manuel](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47674742443) · [échec contrôlé et retour arrière automatique](https://github.com/ashAya758jv/python-fastapi-app/actions/runs/47675871728).
 
+L’application est déployée dans le Sandbox gratuit de Red Hat. L’URL dépend de la disponibilité du Sandbox et les credentials du cluster doivent être renouvelés à leur expiration. Aucun secret ni fichier d’état Terraform n’est publié.
 
 Ce projet poursuit le fork FastAPI du TP5. Le TP6 vise à déployer une API FastAPI dans un projet OpenShift Developer Sandbox existant, sans créer de namespace et sans service payant.
 
@@ -62,6 +64,17 @@ Les essais sur le cluster demandent des pushes successifs, avec vérification de
 - Le plan enregistré est appliqué en mode non interactif ; le passer à `apply` vaut déjà approbation, inutile d'ajouter `-auto-approve`.
 - Une seule application du Deployment utilise le tag SHA. Le fichier versionné ne contient pas d'identifiant Docker Hub et le rollback ne dépend pas du tag mutable `latest`.
 - Les sondes utilisent `/health` (JSON), pas `/docs` (HTML). La Route cible le port de Service nommé `http`. Le schéma local contrôle les champs Route utilisés ici ; c'est l'API OpenShift qui fait la validation finale.
+
+## Résultats des expériences
+
+| Partie | Résultat observé |
+| --- | --- |
+| Persistance Terraform | La relance avec state local échoue sur la ConfigMap existante. Avec le backend Kubernetes, deux runs indépendants affichent `No changes`. |
+| CI volontairement rouge | L'ancien message est resté en ligne ; les jobs CD ont été ignorés. |
+| Avant/après la correction | Révision 4 (`b818d2c`) : `the server is now active`. Révision 5 (`9f1e253`) : `Bonjour de Aya - version 2`. |
+| ConfigMap | Un seul changement Terraform ; le schéma OpenAPI affiche le titre `api-aya`. |
+| Panne et rollback | `app.mainn` fait échouer le démarrage du nouveau pod. Les anciens pods restent disponibles ; les retours arrière manuel puis automatique réussissent. |
+| Restauration | Le Dockerfile rétablit `app.main:app`. Le CD a déployé la version saine avec deux pods prêts. |
 
 ## Réponses Q1 à Q21
 
