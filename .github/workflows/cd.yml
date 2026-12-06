@@ -124,6 +124,7 @@ jobs:
           mkdir -p "$HOME/.kube"
           printf '%s\n' "$KUBECONFIG_CONTENT" > "$HOME/.kube/config"
           kubectl -n "$NAMESPACE" auth can-i create deployments
+          kubectl -n "$NAMESPACE" get secret tfstate-default-fastapi-state -o name
       - name: Sauvegarder la révision précédente
         id: previous
         run: |
@@ -150,6 +151,7 @@ jobs:
         run: |
           set -eu
           kubectl -n "$NAMESPACE" get deployment,pods,svc -l app=fastapi
+          kubectl -n "$NAMESPACE" rollout history deployment/fastapi-deployment
           kubectl -n "$NAMESPACE" get svc fastapi-service
           kubectl -n "$NAMESPACE" port-forward svc/fastapi-service 8080:80 >"${RUNNER_TEMP}/fastapi-port-forward.log" 2>&1 &
           pf_pid=$!
@@ -180,7 +182,26 @@ jobs:
           curl -fsS --max-time 10 "https://$host/"
           expected_title="$(kubectl -n "$NAMESPACE" get configmap fastapi-config -o jsonpath='{.data.APP_NAME}')"
           curl -fsS --max-time 10 "https://$host/openapi.json" |
-            jq -e --arg title "$expected_title" '.info.title == $title'
+            jq -e --arg title "$expected_title" '.info.title | select(. == $title)'
           redirect="$(curl -fsS --max-time 10 -o /dev/null -w '%{redirect_url}' "http://$host/docs")"
           [[ "$redirect" == "https://$host/docs" ]]
-          curl -fsS --max-time 10 "https://$host/medicine" | jq -e '.ok == false'
+          curl -fsS --max-time 10 "https://$host/medicine" | jq -e 'select(.ok == false)'
+      - name: Diagnostic de déploiement
+        if: failure() && steps.apply.outcome == 'success'
+        run: |
+          kubectl -n "$NAMESPACE" get pods -l app=fastapi -o wide || true
+          kubectl -n "$NAMESPACE" get replicasets -l app=fastapi || true
+          kubectl -n "$NAMESPACE" get pods -l app=fastapi -o json |
+            jq -r '.items[] | select(any(.status.containerStatuses[]?; .ready == false)) | .metadata.name' |
+            while IFS= read -r pod; do
+              kubectl -n "$NAMESPACE" logs "$pod" --tail=25 || true
+              kubectl -n "$NAMESPACE" logs "$pod" --previous --tail=25 || true
+            done
+      - name: Retour arrière automatique vers la révision précédente
+        if: failure() && steps.apply.outcome == 'success' && steps.previous.outputs.revision != ''
+        env:
+          PREVIOUS_REVISION: ${{ steps.previous.outputs.revision }}
+        run: |
+          [[ "$PREVIOUS_REVISION" =~ ^[0-9]+$ ]]
+          kubectl -n "$NAMESPACE" rollout undo deployment/fastapi-deployment --to-revision="$PREVIOUS_REVISION"
+          kubectl -n "$NAMESPACE" rollout status deployment/fastapi-deployment --timeout=120s
