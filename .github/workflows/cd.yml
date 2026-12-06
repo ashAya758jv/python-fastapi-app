@@ -183,3 +183,4 @@ jobs:
             jq -e --arg title "$expected_title" '.info.title == $title'
           redirect="$(curl -fsS --max-time 10 -o /dev/null -w '%{redirect_url}' "http://$host/docs")"
           [[ "$redirect" == "https://$host/docs" ]]
+          curl -fsS --max-time 10 "https://$host/medicine" | jq -e '.ok == false'
