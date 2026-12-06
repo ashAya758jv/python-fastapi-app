@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OpenShift Route edge/HTTP subset used by TP6",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {"const": "route.openshift.io/v1"},
+    "kind": {"const": "Route"},
+    "metadata": {
+      "type": "object", "required": ["name"],
+      "properties": {"name": {"type": "string", "minLength": 1}}, "additionalProperties": false
+    },
+    "spec": {
+      "type": "object", "required": ["to", "port"], "additionalProperties": false,
+      "properties": {
+        "to": {
+          "type": "object", "required": ["kind", "name"], "additionalProperties": false,
+          "properties": {"kind": {"const": "Service"}, "name": {"type": "string", "minLength": 1}}
+        },
+        "port": {
+          "type": "object", "required": ["targetPort"], "additionalProperties": false,
+          "properties": {"targetPort": {"const": "http"}}
+        },
+        "tls": {
+          "type": "object", "required": ["termination", "insecureEdgeTerminationPolicy"], "additionalProperties": false,
+          "properties": {"termination": {"const": "edge"}, "insecureEdgeTerminationPolicy": {"const": "Redirect"}}
+        }
+      }
+    }
+  }
+}
