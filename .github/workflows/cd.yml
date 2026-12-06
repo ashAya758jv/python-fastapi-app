@@ -63,14 +63,11 @@ jobs:
   terraform-infra:
     name: Terraform - Infrastructure as Code
     needs: docker-build-push
-    # La CI reste disponible pendant l’approbation du Sandbox.
-    # OPENSHIFT_NAMESPACE est une variable de dépôt, ajoutée après le kubeconfig.
-    if: >-
-      needs.docker-build-push.outputs.current == 'true' &&
-      vars.OPENSHIFT_NAMESPACE != ''
+    if: needs.docker-build-push.outputs.current == 'true' && vars.OPENSHIFT_NAMESPACE != ''
     runs-on: ubuntu-latest
     environment: production
     env:
+      KUBE_NAMESPACE: ${{ vars.OPENSHIFT_NAMESPACE }}
       TF_VAR_namespace_name: ${{ vars.OPENSHIFT_NAMESPACE }}
     defaults:
       run:
@@ -103,3 +100,64 @@ jobs:
         run: terraform plan -input=false -lock-timeout=60s -out=tfplan
       - name: Appliquer le plan sauvegardé
         run: terraform apply -input=false -lock-timeout=60s tfplan
+
+  k8s-deploy:
+    name: Kubernetes - Déploiement et vérifications
+    needs: [terraform-infra, docker-build-push]
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      NAMESPACE: ${{ vars.OPENSHIFT_NAMESPACE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Configurer l'accès à OpenShift
+        env:
+          KUBECONFIG_CONTENT: ${{ secrets.KUBECONFIG_CONTENT }}
+        run: |
+          set -eu
+          test -n "$NAMESPACE"
+          test -n "$KUBECONFIG_CONTENT" || { echo "::error::KUBECONFIG_CONTENT manquant"; exit 1; }
+          umask 077
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$KUBECONFIG_CONTENT" > "$HOME/.kube/config"
+          kubectl -n "$NAMESPACE" auth can-i create deployments
+      - name: Sauvegarder la révision précédente
+        id: previous
+        run: |
+          rev="$(kubectl -n "$NAMESPACE" get deployment fastapi-deployment --ignore-not-found \
+            -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')"
+          printf 'revision=%s\n' "$rev" >> "$GITHUB_OUTPUT"
+      - name: Appliquer les manifestes avec le tag SHA
+        id: apply
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          IMAGE_TAG: ${{ needs.docker-build-push.outputs.image_tag }}
+        run: |
+          set -eu
+          test -n "$DOCKERHUB_USERNAME"
+          test -n "$IMAGE_TAG"
+          kubectl -n "$NAMESPACE" apply -f k8s/service.yml
+          if [[ -f k8s/route.yml ]]; then kubectl -n "$NAMESPACE" apply -f k8s/route.yml; fi
+          kubectl set image --local -f k8s/deployment.yml \
+            "fastapi=docker.io/$DOCKERHUB_USERNAME/fastapi-app:$IMAGE_TAG" -o yaml |
+            kubectl -n "$NAMESPACE" apply -f -
+      - name: Rollout Status
+        run: kubectl -n "$NAMESPACE" rollout status deployment/fastapi-deployment --timeout=120s
+      - name: Pods, Service et Smoke Test
+        run: |
+          set -eu
+          kubectl -n "$NAMESPACE" get deployment,pods,svc -l app=fastapi
+          kubectl -n "$NAMESPACE" get svc fastapi-service
+          kubectl -n "$NAMESPACE" port-forward svc/fastapi-service 8080:80 >"${RUNNER_TEMP}/fastapi-port-forward.log" 2>&1 &
+          pf_pid=$!
+          trap 'kill "$pf_pid" 2>/dev/null || true' EXIT
+          if ! curl --retry 12 --retry-connrefused --retry-delay 2 --max-time 10 -fsS http://127.0.0.1:8080/health |
+            jq -e '.ok == true'; then
+            cat "${RUNNER_TEMP}/fastapi-port-forward.log"
+            exit 1
+          fi
+          curl -fsS --max-time 10 http://127.0.0.1:8080/docs -o /dev/null
+          curl -fsS --max-time 10 http://127.0.0.1:8080/
